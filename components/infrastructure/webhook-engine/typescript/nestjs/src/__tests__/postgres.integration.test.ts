@@ -3,7 +3,7 @@ import { test, describe, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Pool } from 'pg';
+import type { Pool } from 'pg';
 import { PostgresWebhookRepository } from '../postgres-repository';
 import { WebhookIngest } from '../ingest';
 import { computeSignature } from '../signature';
@@ -45,6 +45,36 @@ function makeEvent(overrides: Partial<IncomingEvent> = {}): IncomingEvent {
   };
 }
 
+/**
+ * Locate the shipped migration by walking up from this file.
+ *
+ * The relative depth from the tests to `migrations/` differs between the
+ * component repository and an installed project: here the tests sit beside the
+ * source, but on install the source lands under `src/<name>/` while migrations
+ * land at the project root. A fixed `../../migrations` path works in exactly
+ * one of those layouts, which is how this broke the first time.
+ *
+ * Fails loudly when nothing is found. Silently skipping the migration makes
+ * the suite pass against whatever schema happens to already exist — which is
+ * strictly worse than not running at all.
+ */
+async function readMigration(fileName: string): Promise<string> {
+  const tried: string[] = [];
+  let directory = import.meta.dirname;
+
+  for (let depth = 0; depth < 8; depth += 1) {
+    const candidate = join(directory, 'migrations', fileName);
+    tried.push(candidate);
+    const contents = await readFile(candidate, 'utf8').catch(() => null);
+    if (contents !== null) return contents;
+    directory = join(directory, '..');
+  }
+
+  throw new Error(
+    `could not find migrations/${fileName}. Looked in:\n  ${tried.join('\n  ')}`,
+  );
+}
+
 describe(
   'PostgresWebhookRepository (integration)',
   { skip: DATABASE_URL ? false : 'TEST_DATABASE_URL is not set' },
@@ -53,23 +83,17 @@ describe(
     let repository: PostgresWebhookRepository;
 
     before(async () => {
+      // Imported dynamically so this file loads even when `pg` is absent.
+      // A suite that cannot run must SKIP, not crash the whole test process
+      // and take the passing unit tests down with it.
+      const { Pool } = await import('pg');
       pool = new Pool({ connectionString: DATABASE_URL, max: 12 });
 
       // Apply the shipped migration verbatim. If the migration and the
       // repository ever disagree about a column name or a status value, these
       // tests fail — which is the point. A migration that is never executed in
       // CI is a migration that is not actually known to work.
-      const migrationPath = join(
-        import.meta.dirname,
-        '..',
-        '..',
-        'migrations',
-        '0001_create_webhook_events.sql',
-      );
-      const migration = await readFile(migrationPath, 'utf8').catch(() => null);
-      if (migration) {
-        await pool.query(migration);
-      }
+      await pool.query(await readMigration('0001_create_webhook_events.sql'));
 
       repository = new PostgresWebhookRepository(pool);
     });

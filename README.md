@@ -14,7 +14,7 @@ bkit add webhook-engine
 
 ## The idea in one paragraph
 
-Generating backend code is no longer the hard part. Knowing which nine things
+Generating backend code is no longer the hard part. Knowing which ten things
 break it in production is. A component here is not a snippet — it is a
 **language-neutral contract** that enumerates the failure modes it handles, plus
 **per-language implementations** that each prove every one of them with a named
@@ -30,7 +30,9 @@ project, and refuses to overwrite code you have edited.
 | Compatibility engine | Working — fails closed, explains why |
 | Installer + lockfile + drift diff | Working |
 | CLI (`search/inspect/add/list/diff/verify/validate/doctor`) | Working |
-| `webhook-engine` component | 2 implementations, 9 invariants, 60 tests |
+| `webhook-engine` component | 2 implementations, 10 invariants, 101 tests |
+| `stripe-subscriptions` component | 1 implementation, 12 invariants, 59 tests, `dependsOn: webhook-engine` |
+| CI (build, both languages, parity, install fixtures) | Working |
 | Registry **service** | Not built — CLI reads a local directory |
 | Website / MCP server / marketplace | Not built |
 
@@ -67,7 +69,14 @@ components/
     component.yaml          <- language-neutral contract
     typescript/nestjs/      <- implementation 1
     python/fastapi/         <- implementation 2
+  payments/stripe-subscriptions/
+    component.yaml          <- dependsOn: webhook-engine
+    typescript/nestjs/
 ```
+
+Installing `stripe-subscriptions` resolves and installs `webhook-engine` first,
+records it in the lockfile as a transitive dependency, and leaves the two to
+compose: one owns delivery, the other owns meaning.
 
 ### The rule that keeps it multi-language
 
@@ -97,10 +106,25 @@ An implementation above `community` tier must map **every** invariant in the
 contract to a named test, or the manifest fails schema validation. `bkit verify`
 re-checks that mapping against what is actually installed.
 
-It does **not** mean your application is secure. `webhook-engine` currently
-reports `integrationTests: false` — its suite proves the engine never does a
-check-then-insert, but it does not prove PostgreSQL's unique index behaves under
-real concurrency. That needs a live database, and it is not written yet.
+Invariants that can only be proven against real infrastructure are declared as
+`integrationBackedInvariants`, and `bkit verify` marks them as needing a live
+database rather than implying they were checked locally.
+
+It does **not** mean your application is secure, and it does not cover
+everything. `stripe-subscriptions` fakes the Stripe client, so its tests prove
+*our* handling of Stripe's semantics, not that Stripe behaves as documented.
+
+### Why integration tests are not optional here
+
+The webhook unit suite passed against a schema it had never executed. The first
+run against a real PostgreSQL found a genuine production bug: retry deadlines
+were written using the application's clock and compared against the database's,
+so 30ms of ordinary skew made freshly-recorded events briefly unclaimable. In
+production the symptom would have been "webhooks are randomly delayed" with
+nothing logged anywhere.
+
+That is now the tenth invariant, `scheduling-immune-to-clock-skew`. It was found
+by running the code, not by reviewing it.
 
 ## License
 

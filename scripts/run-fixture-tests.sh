@@ -18,6 +18,15 @@ case "$TARGET" in
                            src/webhooks/__tests__/dispatch.test.ts
     ;;
 
+  compose)
+    # Both components must be present: one was pulled in as a dependency.
+    test -d src/webhooks || { echo "webhook-engine was not installed as a dependency" >&2; exit 1; }
+    test -d src/billing  || { echo "stripe-subscriptions was not installed" >&2; exit 1; }
+    npm install --silent pg stripe
+    # Integration suites self-skip when TEST_DATABASE_URL is unset.
+    npx --yes tsx@^4 --test src/webhooks/__tests__/*.test.ts src/billing/__tests__/*.test.ts
+    ;;
+
   fastapi)
     test -d app/webhooks || { echo "component source was not installed" >&2; exit 1; }
     python -m pip install --quiet pytest

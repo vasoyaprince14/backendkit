@@ -81,6 +81,35 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://postgres:bkit@localhost:5432/bkit_test
 
+  stripe-subscriptions:
+    name: stripe-subscriptions (TypeScript)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: bkit
+          POSTGRES_DB: bkit_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: components/payments/stripe-subscriptions/typescript/nestjs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+        working-directory: .
+      - name: Unit suite
+        run: npx tsx --test src/__tests__/entitlement.test.ts src/__tests__/projection.test.ts src/__tests__/checkout.test.ts src/__tests__/lifecycle.test.ts
+      - name: Integration suite (real PostgreSQL)
+        run: npx tsx --test src/__tests__/postgres.integration.test.ts
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:bkit@localhost:5432/bkit_test
+
   cross-language-parity:
     name: Cross-language signature parity
     runs-on: ubuntu-latest
@@ -117,7 +146,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [nestjs, fastapi]
+        target: [nestjs, fastapi, compose]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -132,8 +161,16 @@ jobs:
       - name: Scaffold a ${{ matrix.target }} project
         run: bash scripts/scaffold-fixture.sh "${{ matrix.target }}" /tmp/fixture
 
+      # `compose` installs stripe-subscriptions, which dependsOn
+      # webhook-engine — exercising dependency resolution, install ordering
+      # and the lockfile recording a transitively-installed component.
       - name: Install the component
-        run: node packages/cli/dist/bin.js add webhook-engine --cwd /tmp/fixture --yes --allow-unverified
+        run: |
+          if [ "${{ matrix.target }}" = "compose" ]; then
+            node packages/cli/dist/bin.js add stripe-subscriptions --cwd /tmp/fixture --yes
+          else
+            node packages/cli/dist/bin.js add webhook-engine --cwd /tmp/fixture --yes --allow-unverified
+          fi
 
       - name: Run the installed test suite in situ
         run: bash scripts/run-fixture-tests.sh "${{ matrix.target }}" /tmp/fixture

@@ -13,7 +13,8 @@ rm -rf "$DIR"
 mkdir -p "$DIR"
 
 case "$TARGET" in
-  nestjs)
+  # `compose` is a NestJS project; the difference is what gets installed into it.
+  nestjs|compose)
     mkdir -p "$DIR/src" "$DIR/prisma"
     cat > "$DIR/package.json" <<'JSON'
 {

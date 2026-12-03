@@ -1,0 +1,274 @@
+schemaVersion: "1.0"
+name: stripe-subscriptions
+version: 0.1.0
+type: feature
+category: payments
+license: Apache-2.0
+
+description: >-
+  Stripe subscription billing with a local entitlement projection: idempotent
+  checkout, stale-write rejection, bounded past-due grace, and reconciliation
+  that closes gaps left by undelivered webhooks.
+
+keywords:
+  - stripe
+  - billing
+  - subscriptions
+  - entitlement
+  - saas
+
+capabilities:
+  - checkout
+  - subscription-lifecycle
+  - entitlement-check
+  - plan-changes
+  - reconciliation
+
+contract:
+  concepts:
+    - local-projection
+    - idempotency-key
+    - entitlement-gate
+    - reconciliation-pull
+
+  operations:
+    - id: create-checkout-session
+      description: Start a subscription purchase for an account.
+    - id: apply-subscription-event
+      description: Project a Stripe subscription event onto local state.
+    - id: check-entitlement
+      description: Decide whether an account currently has access.
+    - id: reconcile-subscriptions
+      description: Re-read subscriptions from Stripe to correct drifted local state.
+
+  invariants:
+    - id: subscription-state-is-derived-not-accumulated
+      description: >-
+        Local state is computed entirely from the event payload, never from the
+        previously stored row.
+      rationale: >-
+        The webhook engine guarantees at-least-once delivery to a handler, so a
+        handler that does read-modify-write ("add a month", "increment seats")
+        corrupts state on the very first retry. Writing the projection as a
+        pure function makes the rule mechanical instead of a convention someone
+        has to remember.
+
+    - id: stale-update-rejected
+      description: >-
+        A subscription update that occurred earlier than the state already
+        stored is refused, and the refusal is evaluated atomically with the
+        write.
+      rationale: >-
+        This component has a second ingress the webhook engine cannot see:
+        reconciliation reads straight from the Stripe API. A pull that started
+        before a webhook arrived can finish after it. The classic corruption is
+        an upgrade at 10:05 being reverted by a redelivered downgrade from
+        10:00 — the customer is charged for Enterprise while being served Pro.
+        Comparing in application code is a race; the guard belongs in the
+        ON CONFLICT clause where the row lock is held.
+
+    - id: customer-created-once
+      description: One account maps to exactly one Stripe customer, even under concurrency.
+      rationale: >-
+        Two customers for one account splits the billing history in two and
+        makes the second subscription invisible to any customer-scoped query.
+        There is no automatic recovery; it requires manual merging in the Stripe
+        dashboard. Guarded twice: a Stripe idempotency key, and a unique
+        constraint in the database.
+
+    - id: checkout-session-idempotent
+      description: >-
+        Repeating the same checkout intent reuses one session rather than
+        creating another.
+      rationale: >-
+        A double-clicked upgrade button or a refreshed success page can
+        otherwise become two subscriptions and two charges on one card.
+
+    - id: account-link-survives-checkout
+      description: >-
+        The account id is attached to the subscription itself, so later
+        subscription events can be attributed.
+      rationale: >-
+        Subscription webhooks carry only Stripe ids. Checkout *session*
+        metadata is NOT included in `customer.subscription.*` events, so
+        metadata set only on the session leaves every later event
+        unattributable — and the resulting orphan rows grant nobody access
+        while being hard to notice.
+
+    - id: incomplete-grants-no-access
+      description: A subscription whose first payment never succeeded grants nothing.
+      rationale: >-
+        `incomplete` is easy to mistake for a live subscription. Treating it as
+        active gives the product away to anyone who starts a checkout and
+        abandons it at the card step.
+
+    - id: cancellation-at-period-end-retains-access
+      description: >-
+        An account that cancelled but has paid through the period keeps access
+        until the period ends.
+      rationale: >-
+        Stripe leaves the status `active` and sets `cancel_at_period_end`.
+        Revoking the moment the customer clicks cancel takes back time they
+        already bought — among the most common and most complained-about
+        billing bugs.
+
+    - id: past-due-has-bounded-grace
+      description: >-
+        A past-due subscription keeps access for a bounded grace period, then
+        loses it.
+      rationale: >-
+        Stripe retries a failed payment over several days. Cutting access on
+        the first failure churns customers whose card merely expired; leaving
+        it open indefinitely is free service. The bound is explicit and
+        configurable rather than accidental.
+
+    - id: unknown-status-fails-closed
+      description: An unrecognised Stripe status raises rather than being guessed at.
+      rationale: >-
+        Stripe adds statuses over time — `paused` arrived years after the
+        others. Defaulting an unknown status to "active" gives away the
+        product; defaulting to "inactive" locks out paying customers. Neither
+        is a safe default, so the component refuses to choose.
+
+    - id: entitlement-check-never-calls-stripe
+      description: Deciding whether an account has access reads local state only.
+      rationale: >-
+        Entitlement is checked on hot paths — every API request, every page
+        load. A Stripe call there couples your availability to theirs and adds
+        their latency to every request you serve.
+
+    - id: amounts-are-never-computed-locally
+      description: >-
+        Prorations, totals and tax are read from Stripe, never recalculated in
+        application code.
+      rationale: >-
+        Proration arithmetic has to agree with Stripe's to the cent across
+        billing-cycle changes, trials, tax and currency rounding. A local
+        reimplementation drifts, and the discrepancy surfaces as a customer
+        disputing their invoice.
+
+    - id: reconciliation-closes-webhook-gaps
+      description: >-
+        A periodic pull from the Stripe API corrects local state that webhooks
+        failed to deliver.
+      rationale: >-
+        Webhooks are not a reliable transport alone: an endpoint can be down
+        past Stripe's retry window, a secret can be rotated badly, a deploy can
+        500 for an hour. Each leaves local state silently wrong. Nothing in the
+        webhook path can detect it, because the symptom is an event that never
+        arrived — only a pull can. This is the piece most implementations skip,
+        and the reason "our billing state drifts and we don't know why" is such
+        a common report.
+
+# This is the composition test for the whole registry: installing this pulls in
+# webhook-engine first, because the handler below is useless without signature
+# verification, deduplication and ordered delivery.
+dependsOn:
+  - name: webhook-engine
+    range: ">=0.1.0"
+
+integratesWith:
+  - usage-metering
+
+implementations:
+  - id: typescript-nestjs
+    language: typescript
+    framework: nestjs
+    frameworkRange: ">=10.0.0 <13.0.0"
+    runtimeRange: ">=20"
+    distribution: source
+    root: typescript/nestjs
+    status: verified
+
+    providers:
+      payments:
+        - stripe
+      database:
+        - postgresql
+    defaultProviders:
+      payments: stripe
+      database: postgresql
+
+    packages:
+      dependencies:
+        stripe: ^17.4.0
+        pg: ^8.13.0
+      devDependencies:
+        tsx: ^4.19.0
+
+    files:
+      - from: src/**/*.ts
+        to: "{{srcDir}}/billing"
+      - from: .env.example
+        to: "."
+        ifAbsent: true
+      - from: README.md
+        to: "{{srcDir}}/billing"
+
+    migrations:
+      - from: migrations/*.sql
+        to: migrations
+
+    tests:
+      - from: src/__tests__/*.ts
+        to: "{{srcDir}}/billing/__tests__"
+
+    env:
+      - name: STRIPE_SECRET_KEY
+        description: Stripe API secret key.
+        required: true
+        secret: true
+        example: sk_test_...
+      - name: STRIPE_PRICE_IDS
+        description: Comma-separated allowlist of price ids checkout may use.
+        required: false
+        example: price_pro,price_enterprise
+      - name: BILLING_PAST_DUE_GRACE_HOURS
+        description: Hours of access granted after a payment fails. Defaults to 72.
+        required: false
+        example: "72"
+      - name: DATABASE_URL
+        description: PostgreSQL connection string.
+        required: true
+        secret: true
+
+    effects:
+      writesFiles: true
+      addsDependencies: true
+      createsMigrations: true
+      requiresMigrationRun: true
+      createsCloudResources: false
+      # Touching live billing is not something to do on an unreviewed install.
+      requiresApproval: true
+
+    verification:
+      unitTests: true
+      integrationTests: true
+      securityScan: false
+      command: npx tsx --test src/billing/__tests__/*.test.ts
+      integrationCommand: >-
+        TEST_DATABASE_URL=postgresql://... npx tsx --test
+        src/billing/__tests__/postgres.integration.test.ts
+      integrationBackedInvariants:
+        - stale-update-rejected
+        - customer-created-once
+      invariantTests:
+        subscription-state-is-derived-not-accumulated: projection.test.ts > projection depends only on the payload, never on prior state
+        stale-update-rejected: postgres.integration.test.ts > the ON CONFLICT guard rejects an older write atomically
+        customer-created-once: postgres.integration.test.ts > the unique constraint admits one customer per account
+        checkout-session-idempotent: checkout.test.ts > a repeated identical checkout reuses one session
+        account-link-survives-checkout: checkout.test.ts > the account id is attached to the subscription, not only the session
+        incomplete-grants-no-access: entitlement.test.ts > an incomplete subscription grants nothing
+        cancellation-at-period-end-retains-access: entitlement.test.ts > a subscription cancelled at period end keeps access until then
+        past-due-has-bounded-grace: entitlement.test.ts > past_due keeps access inside the grace window
+        unknown-status-fails-closed: entitlement.test.ts > an unrecognised status throws rather than guessing
+        entitlement-check-never-calls-stripe: entitlement.test.ts > entitlement is a pure function of local state
+        amounts-are-never-computed-locally: lifecycle.test.ts > an upgrade replaces the price without touching anything else
+        reconciliation-closes-webhook-gaps: lifecycle.test.ts > a missed cancellation is corrected by reconciliation
+
+    postInstall:
+      - "Register BillingModule in your AppModule imports."
+      - "Register SubscriptionHandler in src/webhooks/handlers/registry.ts — this component supplies the handler, webhook-engine delivers to it."
+      - "Apply migrations/0001_create_subscriptions.sql with your migration tool."
+      - "Add customer.subscription.* events to your Stripe webhook endpoint configuration."
+      - "Schedule ReconciliationService.reconcile() hourly. Without it, undelivered webhooks leave billing state silently wrong."
