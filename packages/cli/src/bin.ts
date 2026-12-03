@@ -7,6 +7,7 @@ import { addCommand } from './commands/add.js';
 import { listCommand } from './commands/list.js';
 import { diffCommand } from './commands/diff.js';
 import { doctorCommand } from './commands/doctor.js';
+import { updateCommand } from './commands/update.js';
 import { verifyCommand, validateCommand } from './commands/verify.js';
 import { fail, style } from './ui.js';
 
@@ -66,6 +67,16 @@ program
   .argument('[component]', 'limit to one component')
   .description('compare installed files against the registry and your local edits')
   .action((name, _opts, command) => diffCommand(name, globals(command)));
+
+program
+  .command('update')
+  .argument('[component]', 'limit to one component; defaults to all')
+  .description('apply upstream changes without overwriting code you have edited')
+  .option('--dry-run', 'show what would change and exit')
+  .option('-y, --yes', 'skip the confirmation prompt')
+  .option('--partial', 'update non-conflicting files, leaving your edits alone')
+  .option('--force', 'overwrite your local edits')
+  .action((name, _opts, command) => updateCommand(name, globals(command)));
 
 program
   .command('verify')

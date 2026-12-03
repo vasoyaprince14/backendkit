@@ -20,6 +20,12 @@ jobs:
       # A manifest that claims a verification tier it cannot back must not merge.
       - name: Validate every component manifest
         run: node packages/cli/dist/bin.js validate ./components
+      # Covers the installer's update/drift logic and the MCP approval gate.
+      - name: Package tests
+        run: npm test
+      # Fails if any manifest cannot be indexed, which would break a hosted registry.
+      - name: Build the registry index
+        run: npm run registry:build
 
   webhook-engine-typescript:
     name: webhook-engine (TypeScript)

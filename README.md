@@ -29,12 +29,15 @@ project, and refuses to overwrite code you have edited.
 | Project detector (`@bkit/detect`) | Working — TypeScript, Python, Go |
 | Compatibility engine | Working — fails closed, explains why |
 | Installer + lockfile + drift diff | Working |
-| CLI (`search/inspect/add/list/diff/verify/validate/doctor`) | Working |
+| CLI (`search/inspect/add/update/list/diff/verify/validate/doctor`) | Working |
+| `bkit update` — drift-aware, refuses to clobber your edits | Working |
+| MCP server (8 tools, enforced approval gate) | Working — see [docs/mcp.md](docs/mcp.md) |
+| Static registry index (`npm run registry:build`) | Working — precursor to a hosted registry |
 | `webhook-engine` component | 2 implementations, 10 invariants, 101 tests |
 | `stripe-subscriptions` component | 1 implementation, 12 invariants, 59 tests, `dependsOn: webhook-engine` |
 | CI (build, both languages, parity, install fixtures) | Working |
-| Registry **service** | Not built — CLI reads a local directory |
-| Website / MCP server / marketplace | Not built |
+| Registry **service** (hosted) | Not built — CLI reads a local directory |
+| Website / marketplace | Not built |
 
 Nothing is deployed. There is no hosted registry yet.
 
@@ -51,7 +54,20 @@ node packages/cli/dist/bin.js add webhook-engine --cwd /path/to/nest-app --dry-r
 
 # ...or the same component into a Python/FastAPI project
 node packages/cli/dist/bin.js add webhook-engine --cwd /path/to/fastapi-app
+
+# Later, pull upstream changes without losing your edits
+node packages/cli/dist/bin.js update --dry-run --cwd /path/to/nest-app
 ```
+
+### From a coding agent
+
+```bash
+node packages/mcp-server/dist/bin.js --cwd /path/to/your/project
+```
+
+8 MCP tools, with an approval gate enforced in code: an agent cannot write
+files until a plan has been previewed and you have approved it. Setup in
+[docs/mcp.md](docs/mcp.md).
 
 ## Architecture
 
@@ -99,6 +115,13 @@ between them cannot silently start rejecting every webhook.
   explicit and never implied.
 - Every install is recorded in `bkit.lock.json` with per-file hashes, so
   `bkit diff` can tell your edits apart from upstream changes.
+- `bkit update` refuses outright when a file changed on both sides. `--partial`
+  updates the rest; `--force` overwrites. A partially-updated component keeps
+  its old version number rather than claiming to be current.
+- A file the author marked editable is never auto-updated once you have
+  changed it.
+- An agent cannot install anything through MCP without a previewed, approved
+  plan, and approval is consumed on use.
 
 ## What "verified" means here
 
@@ -125,6 +148,12 @@ nothing logged anywhere.
 
 That is now the tenth invariant, `scheduling-immune-to-clock-skew`. It was found
 by running the code, not by reviewing it.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). The short version: **the code is not
+the product, the enumerated failure list is.** A PR adding one invariant and
+its test to an existing component is a significant contribution.
 
 ## License
 

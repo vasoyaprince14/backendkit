@@ -9,17 +9,19 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -b packages/cli && chmod +x packages/cli/dist/bin.js",
+    "build": "tsc -b packages/cli packages/mcp-server && chmod +x packages/cli/dist/bin.js packages/mcp-server/dist/bin.js",
     "clean": "rm -rf packages/*/dist packages/*/*.tsbuildinfo",
-    "test": "node --test packages/*/test/*.test.js",
+    "test": "tsx --test packages/*/test/*.test.ts",
     "registry:build": "node scripts/build-registry.mjs",
-    "cli": "node packages/cli/dist/bin.js"
+    "cli": "node packages/cli/dist/bin.js",
+    "test:components": "bash scripts/test-components.sh"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/pg": "^8.23.1",
     "@types/semver": "^7.8.0",
     "pg": "^8.23.1",
+    "tsx": "^4.23.15",
     "typescript": "^5.7.2"
   },
   "license": "Apache-2.0"
