@@ -11,7 +11,7 @@
  * for search and compatibility; artifacts stay in git or object storage, where
  * they can be hashed and served immutably.
  */
-import { readdir, readFile, writeFile, stat } from 'node:fs/promises';
+import { readdir, readFile, writeFile, stat, mkdir } from 'node:fs/promises';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -155,6 +155,10 @@ async function main() {
     components,
   };
 
+  // The output directory is not tracked by git (index.json is generated and
+  // gitignored, and git does not track empty directories), so a fresh clone
+  // has no registry/ at all.
+  await mkdir(dirname(OUTPUT), { recursive: true });
   await writeFile(OUTPUT, JSON.stringify(index, null, 2) + '\n', 'utf8');
 
   const size = (await stat(OUTPUT)).size;
