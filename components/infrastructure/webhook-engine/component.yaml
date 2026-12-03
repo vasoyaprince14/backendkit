@@ -1,0 +1,308 @@
+schemaVersion: "1.0"
+name: webhook-engine
+version: 0.1.0
+type: feature
+category: infrastructure
+license: Apache-2.0
+
+description: >-
+  Inbound webhook processing that survives production: signature verification over
+  raw bytes, replay windows, crash-safe deduplication, out-of-order rejection,
+  bounded retries and dead-lettering.
+
+keywords:
+  - webhook
+  - idempotency
+  - stripe
+  - retry
+  - dead-letter
+  - signature
+
+capabilities:
+  - signature-verification
+  - idempotent-ingest
+  - ordered-processing
+  - bounded-retry
+  - dead-letter
+  - replay
+
+# ---------------------------------------------------------------------------
+# The contract is language-neutral. Every implementation must satisfy it, and
+# `bkit verify` refuses any implementation above community tier that does not
+# map each invariant to a named test.
+#
+# This block is the actual product. Generating webhook-handling code is easy;
+# knowing which nine things break it in production is not.
+# ---------------------------------------------------------------------------
+contract:
+  concepts:
+    - raw-body-capture
+    - hmac-verification
+    - inbox-pattern
+    - exponential-backoff
+    - dead-letter-queue
+
+  operations:
+    - id: verify-signature
+      description: Validate an inbound request's signature against the shared secret.
+    - id: ingest-event
+      description: Durably record an event exactly once and acknowledge it quickly.
+    - id: dispatch-event
+      description: Run the registered handler for a recorded event, with retries.
+    - id: replay-event
+      description: Re-run a previously recorded event without the sender resending it.
+
+  invariants:
+    - id: raw-body-preserved
+      description: >-
+        Signatures are computed over the exact bytes received, never over a
+        re-serialised JSON object.
+      rationale: >-
+        The most common cause of "signature always invalid" in production. A JSON
+        body parser re-orders keys and normalises whitespace, so re-serialising
+        produces different bytes than the sender signed. Express's json() middleware
+        discards the raw body by default, which is why this must be handled at the
+        framework boundary rather than in the handler.
+
+    - id: signature-rejected-when-invalid
+      description: A request whose signature does not match the secret is rejected and never recorded.
+      rationale: >-
+        Comparison must be constant-time. A naive `===` on the digest leaks timing
+        information that can be used to forge a signature byte by byte.
+
+    - id: replay-window-enforced
+      description: >-
+        A correctly signed request whose timestamp is outside the tolerance window
+        is rejected.
+      rationale: >-
+        Without a timestamp check, a captured valid request can be replayed forever.
+        The signature alone does not expire.
+
+    - id: duplicate-delivery-ignored
+      description: Receiving the same event id twice runs the handler exactly once.
+      rationale: >-
+        Every major webhook provider guarantees at-least-once delivery, so duplicates
+        are normal operation, not an error case.
+
+    - id: concurrent-duplicate-safe
+      description: >-
+        Two simultaneous deliveries of the same event id result in exactly one
+        handler execution.
+      rationale: >-
+        A check-then-insert is a race. Deduplication must rely on a unique
+        constraint in the database, not on an application-level lookup.
+
+    - id: out-of-order-event-ignored
+      description: >-
+        An event that occurred before the latest already-processed event for the
+        same resource does not overwrite newer state.
+      rationale: >-
+        Retries and parallel delivery mean a subscription.updated from 10:00 can
+        arrive after the one from 10:05. Applying it would silently revert state.
+
+    - id: transient-failure-retried
+      description: A handler failure schedules a retry with exponential backoff and jitter.
+      rationale: >-
+        Fixed-interval retries from many workers synchronise into a thundering herd
+        against a dependency that is already struggling.
+
+    - id: poison-event-dead-lettered
+      description: >-
+        An event that keeps failing stops being retried after a bounded number of
+        attempts and is moved to a dead-letter state.
+      rationale: >-
+        Unbounded retries on a permanently-failing event consume the worker pool and
+        stall every healthy event behind it.
+
+    - id: acknowledged-before-processing
+      description: >-
+        The sender is acknowledged once the event is durably recorded, before the
+        handler runs.
+      rationale: >-
+        Providers time out in seconds and treat a slow response as a failure, causing
+        redelivery storms. Record, acknowledge, then process asynchronously.
+
+dependsOn: []
+
+integratesWith:
+  - stripe-subscriptions
+  - usage-metering
+  - background-jobs
+
+implementations:
+  # -------------------------------------------------------------------------
+  - id: typescript-nestjs
+    language: typescript
+    framework: nestjs
+    frameworkRange: ">=10.0.0 <13.0.0"
+    runtimeRange: ">=20"
+    distribution: source
+    root: typescript/nestjs
+    status: verified
+
+    providers:
+      database:
+        - postgresql
+    defaultProviders:
+      database: postgresql
+
+    packages:
+      dependencies:
+        pg: ^8.13.0
+      devDependencies:
+        # Runs the verification suite via Node's built-in test runner without
+        # requiring the project to configure Jest or ts-jest first.
+        tsx: ^4.19.0
+
+    files:
+      - from: src/**/*.ts
+        to: "{{srcDir}}/webhooks"
+      - from: src/handlers/example.handler.ts
+        to: "{{srcDir}}/webhooks/handlers"
+        editable: true
+      - from: .env.example
+        to: "."
+        ifAbsent: true
+      - from: README.md
+        to: "{{srcDir}}/webhooks"
+
+    migrations:
+      - from: migrations/*.sql
+        to: migrations
+
+    tests:
+      # Tests are co-located under src/__tests__ rather than mapped into the
+      # project's test directory. Relative imports (`../signature`) must resolve
+      # to the same depth in the component repo AND in the consuming project; a
+      # separate test tree changes that depth and every import breaks on install.
+      #
+      # This mapping produces the same targets as the `src/**/*.ts` mapping
+      # above; the installer collapses the duplicates. It is declared so that
+      # tooling can still tell which installed files are tests.
+      - from: src/__tests__/*.ts
+        to: "{{srcDir}}/webhooks/__tests__"
+
+    env:
+      - name: WEBHOOK_SIGNING_SECRET
+        description: Shared secret used to verify inbound signatures.
+        required: true
+        secret: true
+        example: whsec_...
+      - name: WEBHOOK_TOLERANCE_SECONDS
+        description: Replay window in seconds. Defaults to 300.
+        required: false
+        example: "300"
+      - name: WEBHOOK_MAX_ATTEMPTS
+        description: Attempts before an event is dead-lettered. Defaults to 8.
+        required: false
+        example: "8"
+      - name: DATABASE_URL
+        description: PostgreSQL connection string for the event store.
+        required: true
+        secret: true
+
+    effects:
+      writesFiles: true
+      addsDependencies: true
+      createsMigrations: true
+      requiresMigrationRun: true
+      createsCloudResources: false
+      requiresApproval: false
+
+    verification:
+      unitTests: true
+      integrationTests: false
+      securityScan: false
+      command: npx tsx --test src/webhooks/__tests__/*.test.ts
+      invariantTests:
+        raw-body-preserved: signature.test.ts > verifies against raw bytes, not re-serialised JSON
+        signature-rejected-when-invalid: signature.test.ts > rejects a tampered payload
+        replay-window-enforced: signature.test.ts > rejects a timestamp outside the tolerance window
+        duplicate-delivery-ignored: ingest.test.ts > records a duplicate event id only once
+        concurrent-duplicate-safe: ingest.test.ts > concurrent deliveries of one event are recorded once
+        out-of-order-event-ignored: dispatch.test.ts > ignores an event older than the last processed one
+        transient-failure-retried: dispatch.test.ts > schedules a backed-off retry after a handler failure
+        poison-event-dead-lettered: dispatch.test.ts > dead-letters an event after the attempt limit
+        acknowledged-before-processing: ingest.test.ts > acknowledges before the handler is invoked
+
+    postInstall:
+      - "Register WebhookModule in your AppModule imports."
+      - "IMPORTANT: raw body capture must be enabled before the JSON parser. See src/webhooks/README.md step 2 — signature verification cannot work without it."
+      - "Apply migrations/0001_create_webhook_events.sql with your migration tool."
+      - "Register your handlers in src/webhooks/handlers/registry.ts."
+
+  # -------------------------------------------------------------------------
+  - id: python-fastapi
+    language: python
+    framework: fastapi
+    frameworkRange: ">=0.110.0"
+    distribution: source
+    root: python/fastapi
+    status: maintainer-reviewed
+
+    providers:
+      database:
+        - postgresql
+    defaultProviders:
+      database: postgresql
+
+    packages:
+      dependencies:
+        asyncpg: ">=0.29"
+
+    files:
+      - from: webhooks/**/*.py
+        to: "{{srcDir}}/webhooks"
+      - from: .env.example
+        to: "."
+        ifAbsent: true
+
+    migrations:
+      - from: migrations/*.sql
+        to: migrations
+
+    tests:
+      # Co-located for the same reason as the TypeScript implementation: the
+      # relative package imports (`from ..signature import`) only resolve if the
+      # tests sit inside the installed package.
+      - from: webhooks/tests/*.py
+        to: "{{srcDir}}/webhooks/tests"
+
+    env:
+      - name: WEBHOOK_SIGNING_SECRET
+        description: Shared secret used to verify inbound signatures.
+        required: true
+        secret: true
+      - name: DATABASE_URL
+        description: PostgreSQL connection string for the event store.
+        required: true
+        secret: true
+
+    effects:
+      writesFiles: true
+      addsDependencies: true
+      createsMigrations: true
+      requiresMigrationRun: true
+      createsCloudResources: false
+      requiresApproval: false
+
+    verification:
+      unitTests: true
+      integrationTests: false
+      securityScan: false
+      command: pytest "{{srcDir}}/webhooks/tests"
+      invariantTests:
+        raw-body-preserved: test_signature.py::test_verifies_raw_bytes_not_reserialised_json
+        signature-rejected-when-invalid: test_signature.py::test_rejects_tampered_payload
+        replay-window-enforced: test_signature.py::test_rejects_stale_timestamp
+        duplicate-delivery-ignored: test_ingest.py::test_duplicate_event_id_recorded_once
+        concurrent-duplicate-safe: test_ingest.py::test_concurrent_deliveries_run_handler_once
+        out-of-order-event-ignored: test_ingest.py::test_ignores_older_event_for_same_resource
+        transient-failure-retried: test_dispatch.py::test_schedules_backed_off_retry
+        poison-event-dead-lettered: test_dispatch.py::test_dead_letters_after_attempt_limit
+        acknowledged-before-processing: test_ingest.py::test_acknowledges_before_handler_runs
+
+    postInstall:
+      - "Mount the router: app.include_router(webhook_router)."
+      - "IMPORTANT: the route reads the raw request body via await request.body() before parsing. Do not add a middleware that consumes the body first."
+      - "Apply migrations/0001_create_webhook_events.sql with your migration tool."
