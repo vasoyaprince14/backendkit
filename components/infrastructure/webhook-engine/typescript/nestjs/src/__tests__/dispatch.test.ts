@@ -19,6 +19,7 @@ function handler(
 describe('webhook dispatch', () => {
   test('runs the registered handler and marks the event processed', async () => {
     const repository = new FakeWebhookRepository();
+    repository.now = now;
     repository.seed({ eventId: 'evt_1', resourceId: 'sub_1' });
 
     const seen: string[] = [];
@@ -42,6 +43,7 @@ describe('webhook dispatch', () => {
   // invariant: out-of-order-event-ignored
   test('ignores an event older than the last processed one', async () => {
     const repository = new FakeWebhookRepository();
+    repository.now = now;
 
     // 10:05 already applied: the subscription was upgraded.
     repository.seed({
@@ -81,6 +83,7 @@ describe('webhook dispatch', () => {
 
   test('does not let one resource block another', async () => {
     const repository = new FakeWebhookRepository();
+    repository.now = now;
     repository.seed({
       eventId: 'evt_sub1_new',
       resourceId: 'sub_1',
@@ -116,6 +119,7 @@ describe('webhook dispatch', () => {
   // invariant: transient-failure-retried
   test('schedules a backed-off retry after a handler failure', async () => {
     const repository = new FakeWebhookRepository();
+    repository.now = now;
     repository.seed({ eventId: 'evt_flaky', resourceId: 'sub_1' });
 
     const dispatcher = new WebhookDispatcher({
@@ -140,6 +144,7 @@ describe('webhook dispatch', () => {
     assert.equal(event?.status, 'failed');
     assert.equal(event?.attempts, 1);
     assert.equal(event?.lastError, 'database unreachable');
+    // The deadline is derived from the STORE's clock, not the dispatcher's.
     assert.ok(
       event!.nextAttemptAt!.getTime() > NOW,
       'the retry must be scheduled in the future, not immediately',
@@ -173,6 +178,7 @@ describe('webhook dispatch', () => {
   // invariant: poison-event-dead-lettered
   test('dead-letters an event after the attempt limit', async () => {
     const repository = new FakeWebhookRepository();
+    repository.now = now;
     // Already failed twice; the third failure hits a limit of 3.
     repository.seed({ eventId: 'evt_poison', resourceId: 'sub_1', attempts: 2, status: 'failed' });
 
@@ -203,6 +209,7 @@ describe('webhook dispatch', () => {
 
   test('dead-letters a permanent failure immediately', async () => {
     const repository = new FakeWebhookRepository();
+    repository.now = now;
     repository.seed({ eventId: 'evt_malformed', resourceId: 'sub_1' });
 
     const dispatcher = new WebhookDispatcher({
@@ -231,6 +238,7 @@ describe('webhook dispatch', () => {
 
   test('marks an unhandled event type processed rather than retrying it', async () => {
     const repository = new FakeWebhookRepository();
+    repository.now = now;
     repository.seed({ eventId: 'evt_unknown', eventType: 'invoice.voided', resourceId: 'in_1' });
 
     const dispatcher = new WebhookDispatcher({
@@ -249,6 +257,7 @@ describe('webhook dispatch', () => {
 
   test('replay resets a dead-lettered event', async () => {
     const repository = new FakeWebhookRepository();
+    repository.now = now;
     repository.seed({
       eventId: 'evt_fixed',
       resourceId: 'sub_1',
@@ -271,6 +280,7 @@ describe('webhook dispatch', () => {
 
   test('replay reports a missing event rather than throwing', async () => {
     const repository = new FakeWebhookRepository();
+    repository.now = now;
     const dispatcher = new WebhookDispatcher({ repository, handlers: [], now });
 
     assert.equal(await dispatcher.replay('stripe', 'evt_nonexistent'), 'not-found');

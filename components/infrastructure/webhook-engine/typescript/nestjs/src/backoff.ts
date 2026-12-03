@@ -44,14 +44,16 @@ export function nextRetryDelayMs(attempt: number, options: BackoffOptions = {}):
   return Math.floor(random() * capped);
 }
 
-/** The absolute time a retry should next be attempted. */
-export function nextAttemptAt(
-  attempt: number,
-  options: BackoffOptions & { now?: () => number } = {},
-): Date {
-  const now = options.now?.() ?? Date.now();
-  return new Date(now + nextRetryDelayMs(attempt, options));
-}
+/**
+ * There is deliberately no `nextAttemptAt()` helper returning a Date.
+ *
+ * Computing an absolute retry deadline in the application and storing it is a
+ * clock-skew bug waiting to happen: the deadline is then compared against the
+ * database's clock, and any drift between the two shifts every retry. The
+ * engine passes a DELAY to the store, which converts it with its own clock.
+ * See `WebhookRepository.markFailed` and the `scheduling-immune-to-clock-skew`
+ * invariant.
+ */
 
 /**
  * Whether an event has exhausted its attempts.

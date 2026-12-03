@@ -32,7 +32,8 @@ capabilities:
 # map each invariant to a named test.
 #
 # This block is the actual product. Generating webhook-handling code is easy;
-# knowing which nine things break it in production is not.
+# knowing which ten things break it in production is not. The tenth was found
+# by running the suite against a real database, not by reading the code.
 # ---------------------------------------------------------------------------
 contract:
   concepts:
@@ -113,6 +114,20 @@ contract:
       rationale: >-
         Unbounded retries on a permanently-failing event consume the worker pool and
         stall every healthy event behind it.
+
+    - id: scheduling-immune-to-clock-skew
+      description: >-
+        Retry deadlines are computed by the event store's clock, never by the
+        application's, so drift between app servers and the database cannot
+        delay or prematurely release events.
+      rationale: >-
+        Found by the integration suite, not by review. The application wrote
+        `next_attempt_at` from its own clock while the store wrote the initial
+        value with `now()`; a database 30ms ahead made freshly-written events
+        briefly unclaimable. In production the skew is larger and the symptom
+        is "webhooks are randomly delayed" with no error logged anywhere, which
+        is close to undiagnosable. The engine now passes a DELAY and the store
+        converts it — one clock decides what is due.
 
     - id: acknowledged-before-processing
       description: >-
@@ -211,15 +226,26 @@ implementations:
 
     verification:
       unitTests: true
-      integrationTests: false
+      integrationTests: true
       securityScan: false
       command: npx tsx --test src/webhooks/__tests__/*.test.ts
+      # Needs a real PostgreSQL. Kept separate from `command` because it cannot
+      # run unattended in a project that has no database provisioned.
+      integrationCommand: >-
+        TEST_DATABASE_URL=postgresql://... npx tsx --test
+        src/webhooks/__tests__/postgres.integration.test.ts
+      # Guarantees that rest on the database behaving as specified. A fake can
+      # model atomicity but cannot prove the unique index exists.
+      integrationBackedInvariants:
+        - concurrent-duplicate-safe
+        - scheduling-immune-to-clock-skew
       invariantTests:
         raw-body-preserved: signature.test.ts > verifies against raw bytes, not re-serialised JSON
         signature-rejected-when-invalid: signature.test.ts > rejects a tampered payload
         replay-window-enforced: signature.test.ts > rejects a timestamp outside the tolerance window
         duplicate-delivery-ignored: ingest.test.ts > records a duplicate event id only once
-        concurrent-duplicate-safe: ingest.test.ts > concurrent deliveries of one event are recorded once
+        concurrent-duplicate-safe: postgres.integration.test.ts > the unique index admits exactly one of many concurrent inserts
+        scheduling-immune-to-clock-skew: postgres.integration.test.ts > a retry deadline is computed by the database, not the caller
         out-of-order-event-ignored: dispatch.test.ts > ignores an event older than the last processed one
         transient-failure-retried: dispatch.test.ts > schedules a backed-off retry after a handler failure
         poison-event-dead-lettered: dispatch.test.ts > dead-letters an event after the attempt limit
@@ -288,16 +314,23 @@ implementations:
 
     verification:
       unitTests: true
-      integrationTests: false
+      integrationTests: true
       securityScan: false
       command: pytest "{{srcDir}}/webhooks/tests"
+      integrationCommand: >-
+        TEST_DATABASE_URL=postgresql://... pytest
+        "{{srcDir}}/webhooks/tests/test_postgres_integration.py"
+      integrationBackedInvariants:
+        - concurrent-duplicate-safe
+        - scheduling-immune-to-clock-skew
       invariantTests:
         raw-body-preserved: test_signature.py::test_verifies_raw_bytes_not_reserialised_json
         signature-rejected-when-invalid: test_signature.py::test_rejects_tampered_payload
         replay-window-enforced: test_signature.py::test_rejects_stale_timestamp
         duplicate-delivery-ignored: test_ingest.py::test_duplicate_event_id_recorded_once
-        concurrent-duplicate-safe: test_ingest.py::test_concurrent_deliveries_run_handler_once
-        out-of-order-event-ignored: test_ingest.py::test_ignores_older_event_for_same_resource
+        concurrent-duplicate-safe: test_postgres_integration.py::test_unique_index_admits_exactly_one_concurrent_insert
+        scheduling-immune-to-clock-skew: test_postgres_integration.py::test_retry_deadline_is_computed_by_the_database
+        out-of-order-event-ignored: test_dispatch.py::test_ignores_older_event_for_same_resource
         transient-failure-retried: test_dispatch.py::test_schedules_backed_off_retry
         poison-event-dead-lettered: test_dispatch.py::test_dead_letters_after_attempt_limit
         acknowledged-before-processing: test_ingest.py::test_acknowledges_before_handler_runs

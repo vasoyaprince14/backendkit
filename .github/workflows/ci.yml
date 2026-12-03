@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  toolchain:
+    name: Build + manifest validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # A manifest that claims a verification tier it cannot back must not merge.
+      - name: Validate every component manifest
+        run: node packages/cli/dist/bin.js validate ./components
+
+  webhook-engine-typescript:
+    name: webhook-engine (TypeScript)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: bkit
+          POSTGRES_DB: bkit_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: components/infrastructure/webhook-engine/typescript/nestjs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+        working-directory: .
+      - name: Unit suite
+        run: npx tsx --test src/__tests__/signature.test.ts src/__tests__/ingest.test.ts src/__tests__/dispatch.test.ts
+      # The integration suite is what caught the clock-skew bug. It is not
+      # optional: two invariants are only provable here.
+      - name: Integration suite (real PostgreSQL)
+        run: npx tsx --test src/__tests__/postgres.integration.test.ts
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:bkit@localhost:5432/bkit_test
+
+  webhook-engine-python:
+    name: webhook-engine (Python)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: bkit
+          POSTGRES_DB: bkit_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: components/infrastructure/webhook-engine/python/fastapi
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pytest asyncpg
+      - name: Unit + integration suite
+        run: pytest webhooks/tests -q
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:bkit@localhost:5432/bkit_test
+
+  cross-language-parity:
+    name: Cross-language signature parity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: npm ci
+      # Both implementations must produce the same digest for the same input.
+      # A divergence here would make a project migrating between them reject
+      # every webhook, with a symptom that looks like a bad secret.
+      - name: Compare digests
+        working-directory: components/infrastructure/webhook-engine
+        run: |
+          BODY='{"id":"evt_parity","type":"test"}'
+          TS=$(cd typescript/nestjs && npx tsx -e "
+            import { computeSignature } from './src/signature';
+            process.stdout.write(computeSignature(1767225600, '$BODY', 'whsec_test_secret'));
+          ")
+          PY=$(cd python/fastapi && python -c "
+          from webhooks.signature import compute_signature
+          print(compute_signature(1767225600, b'''$BODY''', 'whsec_test_secret'), end='')
+          ")
+          echo "TypeScript: $TS"
+          echo "Python:     $PY"
+          test "$TS" = "$PY" || { echo '::error::signature implementations diverged'; exit 1; }
+
+  install-matrix:
+    name: Install into a real ${{ matrix.target }} project
+    runs-on: ubuntu-latest
+    needs: toolchain
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [nestjs, fastapi]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: npm ci && npm run build
+
+      # The guarantee that matters: the component works in the CONSUMER's
+      # layout, not just in this repo. Relative import depth differs between
+      # the two, and that has already broken once.
+      - name: Scaffold a ${{ matrix.target }} project
+        run: bash scripts/scaffold-fixture.sh "${{ matrix.target }}" /tmp/fixture
+
+      - name: Install the component
+        run: node packages/cli/dist/bin.js add webhook-engine --cwd /tmp/fixture --yes --allow-unverified
+
+      - name: Run the installed test suite in situ
+        run: bash scripts/run-fixture-tests.sh "${{ matrix.target }}" /tmp/fixture

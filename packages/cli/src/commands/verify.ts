@@ -96,13 +96,30 @@ export async function verifyCommand(options: GlobalOptions) {
 
     // The core claim of a verified component: every promised failure mode has
     // a test that proves it. Without this mapping the tier is marketing.
+    const integrationBacked = new Set(impl.verification.integrationBackedInvariants);
     for (const invariant of found.manifest.contract.invariants) {
       const testName = impl.verification.invariantTests[invariant.id];
+      // Flag guarantees that only hold if infrastructure-backed tests were
+      // actually run. We cannot run them here, so we must not imply we did.
+      const needsInfra = integrationBacked.has(invariant.id);
       checks.push({
         component: component.name,
         check: `invariant ${invariant.id}`,
         ok: Boolean(testName),
-        detail: testName ? `proven by: ${testName}` : 'NO TEST MAPPED',
+        detail: testName
+          ? `${needsInfra ? 'needs a live database — ' : ''}proven by: ${testName}`
+          : 'NO TEST MAPPED',
+      });
+    }
+
+    if (integrationBacked.size > 0 && impl.verification.integrationCommand) {
+      checks.push({
+        component: component.name,
+        check: 'integration suite',
+        ok: true,
+        detail:
+          `${integrationBacked.size} invariant(s) depend on it; not run here. ` +
+          `Run: ${impl.verification.integrationCommand}`,
       });
     }
 

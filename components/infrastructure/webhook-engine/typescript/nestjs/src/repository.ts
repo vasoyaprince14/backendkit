@@ -25,8 +25,11 @@ export interface WebhookRepository {
    * Claim up to `limit` events that are due, locking them against other
    * workers. Must use SELECT ... FOR UPDATE SKIP LOCKED so a second worker
    * steps over claimed rows rather than blocking behind them.
+   *
+   * Takes NO timestamp. Due-ness must be evaluated against the store's own
+   * clock — see `markFailed` for why.
    */
-  claimDueEvents(limit: number, now: Date): Promise<WebhookEvent[]>;
+  claimDueEvents(limit: number): Promise<WebhookEvent[]>;
 
   /**
    * The most recent `occurredAt` already applied for a resource.
@@ -36,7 +39,25 @@ export interface WebhookRepository {
 
   markProcessed(id: string, processedAt: Date): Promise<void>;
 
-  markFailed(id: string, error: string, attempts: number, nextAttemptAt: Date): Promise<void>;
+  /**
+   * Schedule a retry `retryDelayMs` from now.
+   *
+   * Takes a DELAY, not a deadline, and the store converts it using its own
+   * clock. Invariant `scheduling-immune-to-clock-skew`: if the application
+   * computed an absolute timestamp instead, any drift between the app server
+   * and the database would shift every deadline. A database running even 30ms
+   * ahead makes freshly-written events briefly unclaimable; a server minutes
+   * behind stalls the queue outright. The symptom is "webhooks are randomly
+   * delayed" with no error logged anywhere, which is close to undiagnosable.
+   *
+   * One clock — the one that wrote the timestamps — decides what is due.
+   */
+  markFailed(
+    id: string,
+    error: string,
+    attempts: number,
+    retryDelayMs: number,
+  ): Promise<void>;
 
   markDeadLettered(id: string, error: string, attempts: number): Promise<void>;
 

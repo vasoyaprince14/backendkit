@@ -26,6 +26,13 @@ export class FakeWebhookRepository implements WebhookRepository {
   /** Set by tests to interleave concurrent callers at the await point. */
   insertDelay = 0;
 
+  /**
+   * The store's own clock. The real repository evaluates due-ness and computes
+   * retry deadlines using the DATABASE clock, never the caller's — so the fake
+   * owns a clock too, rather than accepting timestamps from the dispatcher.
+   */
+  now: () => number = () => Date.now();
+
   private key(source: string, eventId: string): string {
     return `${source}:${eventId}`;
   }
@@ -61,12 +68,13 @@ export class FakeWebhookRepository implements WebhookRepository {
     return stored;
   }
 
-  async claimDueEvents(limit: number, now: Date): Promise<WebhookEvent[]> {
+  async claimDueEvents(limit: number): Promise<WebhookEvent[]> {
+    const now = this.now();
     const due = [...this.events.values()]
       .filter(
         (event) =>
           (event.status === 'pending' || event.status === 'failed') &&
-          (event.nextAttemptAt === null || event.nextAttemptAt.getTime() <= now.getTime()),
+          (event.nextAttemptAt === null || event.nextAttemptAt.getTime() <= now),
       )
       .sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime())
       .slice(0, limit);
@@ -104,14 +112,15 @@ export class FakeWebhookRepository implements WebhookRepository {
     id: string,
     error: string,
     attempts: number,
-    nextAttemptAt: Date,
+    retryDelayMs: number,
   ): Promise<void> {
     const event = this.byId(id);
     if (!event) return;
     event.status = 'failed';
     event.lastError = error;
     event.attempts = attempts;
-    event.nextAttemptAt = nextAttemptAt;
+    // Deadline derived from the store's clock, mirroring `now() + interval`.
+    event.nextAttemptAt = new Date(this.now() + retryDelayMs);
   }
 
   async markDeadLettered(id: string, error: string, attempts: number): Promise<void> {

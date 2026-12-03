@@ -1,5 +1,5 @@
 // bkit:managed webhook-engine@0.1.0
-import { nextAttemptAt, shouldDeadLetter, type BackoffOptions } from './backoff';
+import { nextRetryDelayMs, shouldDeadLetter, type BackoffOptions } from './backoff';
 import type { WebhookRepository } from './repository';
 import { PermanentHandlerError, type WebhookEvent, type WebhookHandler } from './types';
 
@@ -61,7 +61,9 @@ export class WebhookDispatcher {
       superseded: 0,
     };
 
-    const events = await repository.claimDueEvents(batchSize, new Date(now()));
+    // No timestamp is passed: the store decides what is due using its own
+    // clock, so app-server drift cannot stall or prematurely release events.
+    const events = await repository.claimDueEvents(batchSize);
     summary.claimed = events.length;
 
     for (const event of events) {
@@ -147,13 +149,14 @@ export class WebhookDispatcher {
         return 'deadLettered';
       }
 
-      // Invariant `transient-failure-retried`.
-      const retryAt = nextAttemptAt(attempts, { ...backoff, now });
-      await repository.markFailed(event.id, message, attempts, retryAt);
+      // Invariant `transient-failure-retried`. A delay, not a deadline — the
+      // store converts it against its own clock.
+      const retryDelayMs = nextRetryDelayMs(attempts, backoff);
+      await repository.markFailed(event.id, message, attempts, retryDelayMs);
       onEvent?.({
         level: 'warn',
         message: 'webhook failed; retry scheduled',
-        data: { eventId: event.eventId, attempts, retryAt, error: message },
+        data: { eventId: event.eventId, attempts, retryDelayMs, error: message },
       });
       return 'retried';
     }

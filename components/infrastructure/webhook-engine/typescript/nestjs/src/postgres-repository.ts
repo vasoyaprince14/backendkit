@@ -97,20 +97,23 @@ export class PostgresWebhookRepository implements WebhookRepository {
    * so a crashed worker's rows are recoverable by a sweeper that resets
    * 'processing' rows older than a threshold.
    */
-  async claimDueEvents(limit: number, now: Date): Promise<WebhookEvent[]> {
+  async claimDueEvents(limit: number): Promise<WebhookEvent[]> {
     const result = await this.pool.query<Row>(
       `UPDATE webhook_events
           SET status = 'processing'
         WHERE id IN (
           SELECT id FROM webhook_events
            WHERE status IN ('pending', 'failed')
-             AND (next_attempt_at IS NULL OR next_attempt_at <= $2)
+             -- now(), not a client-supplied timestamp. Every deadline in this
+             -- table was written by this database, so this database decides
+             -- what is due. See markFailed.
+             AND (next_attempt_at IS NULL OR next_attempt_at <= now())
            ORDER BY occurred_at ASC
            LIMIT $1
            FOR UPDATE SKIP LOCKED
         )
         RETURNING ${COLUMNS}`,
-      [limit, now],
+      [limit],
     );
 
     return result.rows.map(toEvent);
@@ -142,13 +145,18 @@ export class PostgresWebhookRepository implements WebhookRepository {
     id: string,
     error: string,
     attempts: number,
-    nextAttempt: Date,
+    retryDelayMs: number,
   ): Promise<void> {
     await this.pool.query(
       `UPDATE webhook_events
-          SET status = 'failed', attempts = $2, last_error = $3, next_attempt_at = $4
+          SET status = 'failed',
+              attempts = $2,
+              last_error = $3,
+              -- The deadline is computed HERE, from a delay, so application
+              -- clock drift cannot shift it. See the WebhookRepository docs.
+              next_attempt_at = now() + make_interval(secs => $4)
         WHERE id = $1`,
-      [id, attempts, error.slice(0, 2000), nextAttempt],
+      [id, attempts, error.slice(0, 2000), retryDelayMs / 1000],
     );
   }
 

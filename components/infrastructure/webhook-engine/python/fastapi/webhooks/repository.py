@@ -17,14 +17,25 @@ from .types import IncomingEvent, WebhookEvent
 
 class WebhookRepository(Protocol):
     async def insert_if_absent(self, event: IncomingEvent) -> WebhookEvent | None: ...
-    async def claim_due_events(self, limit: int, now: datetime) -> list[WebhookEvent]: ...
+    async def claim_due_events(self, limit: int) -> list[WebhookEvent]: ...
     async def latest_processed_occurred_at(
         self, source: str, resource_id: str
     ) -> datetime | None: ...
     async def mark_processed(self, event_id: str, processed_at: datetime) -> None: ...
     async def mark_failed(
-        self, event_id: str, error: str, attempts: int, next_attempt_at: datetime
-    ) -> None: ...
+        self, event_id: str, error: str, attempts: int, retry_delay_ms: float
+    ) -> None:
+        """Schedule a retry `retry_delay_ms` from now.
+
+        Takes a DELAY, not a deadline. The store converts it with its own
+        clock. Invariant `scheduling-immune-to-clock-skew`: an absolute
+        timestamp computed by the application is compared against the
+        database's clock, so any drift between the two shifts every retry.
+        A database even 30ms ahead makes freshly-written events briefly
+        unclaimable; a server minutes behind stalls the queue. The symptom is
+        "webhooks are randomly delayed" with nothing logged anywhere.
+        """
+        ...
     async def mark_dead_lettered(
         self, event_id: str, error: str, attempts: int
     ) -> None: ...
@@ -92,10 +103,12 @@ class PostgresWebhookRepository:
             )
         return _to_event(row) if row else None
 
-    async def claim_due_events(self, limit: int, now: datetime) -> list[WebhookEvent]:
+    async def claim_due_events(self, limit: int) -> list[WebhookEvent]:
         """FOR UPDATE SKIP LOCKED is what makes multiple workers safe: a worker
         steps over rows another has claimed rather than blocking behind them.
         Without SKIP LOCKED every worker serialises on the oldest pending row.
+
+        Takes no timestamp: due-ness is evaluated against the database clock.
         """
         async with self._pool.acquire() as connection:
             rows = await connection.fetch(
@@ -105,7 +118,9 @@ class PostgresWebhookRepository:
                  WHERE id IN (
                    SELECT id FROM webhook_events
                     WHERE status IN ('pending', 'failed')
-                      AND (next_attempt_at IS NULL OR next_attempt_at <= $2)
+                      -- now(), not a client timestamp. Every deadline here was
+                      -- written by this database, so it decides what is due.
+                      AND (next_attempt_at IS NULL OR next_attempt_at <= now())
                     ORDER BY occurred_at ASC
                     LIMIT $1
                     FOR UPDATE SKIP LOCKED
@@ -113,7 +128,6 @@ class PostgresWebhookRepository:
                  RETURNING {COLUMNS}
                 """,
                 limit,
-                now,
             )
         return [_to_event(row) for row in rows]
 
@@ -144,20 +158,22 @@ class PostgresWebhookRepository:
             )
 
     async def mark_failed(
-        self, event_id: str, error: str, attempts: int, next_attempt_at: datetime
+        self, event_id: str, error: str, attempts: int, retry_delay_ms: float
     ) -> None:
         async with self._pool.acquire() as connection:
             await connection.execute(
                 """
                 UPDATE webhook_events
                    SET status = 'failed', attempts = $2, last_error = $3,
-                       next_attempt_at = $4
+                       -- Deadline computed HERE, from a delay, so application
+                       -- clock drift cannot shift it.
+                       next_attempt_at = now() + make_interval(secs => $4)
                  WHERE id = $1
                 """,
                 event_id,
                 attempts,
                 error[:2000],
-                next_attempt_at,
+                retry_delay_ms / 1000,
             )
 
     async def mark_dead_lettered(

@@ -9,7 +9,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Sequence
 
-from .backoff import next_attempt_at, should_dead_letter
+from .backoff import next_retry_delay_ms, should_dead_letter
 from .repository import WebhookRepository
 from .signature import verify_signature
 from .types import (
@@ -130,9 +130,9 @@ class WebhookDispatcher:
 
     async def process_batch(self) -> DispatchSummary:
         summary = DispatchSummary()
-        events = await self._repository.claim_due_events(
-            self._batch_size, self._utcnow()
-        )
+        # No timestamp: the store decides what is due using its own clock,
+        # so app-server drift cannot stall or prematurely release events.
+        events = await self._repository.claim_due_events(self._batch_size)
         summary.claimed = len(events)
 
         for event in events:
@@ -197,9 +197,12 @@ class WebhookDispatcher:
                 )
                 return "dead_lettered"
 
-            # Invariant `transient-failure-retried`.
-            retry_at = next_attempt_at(attempts, now=self._now, **self._backoff)
-            await self._repository.mark_failed(event.id, message, attempts, retry_at)
+            # Invariant `transient-failure-retried`. A delay, not a deadline —
+            # the store converts it against its own clock.
+            retry_delay_ms = next_retry_delay_ms(attempts, **self._backoff)
+            await self._repository.mark_failed(
+                event.id, message, attempts, retry_delay_ms
+            )
             self._on_event(
                 "warn",
                 "webhook failed; retry scheduled",

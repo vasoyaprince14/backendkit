@@ -103,15 +103,45 @@ const Effects = z.object({
   requiresApproval: z.boolean().default(false),
 });
 
-const Verification = z.object({
-  unitTests: z.boolean().default(false),
-  integrationTests: z.boolean().default(false),
-  securityScan: z.boolean().default(false),
-  /** Command the consumer can run post-install to prove the install works. */
-  command: z.string().optional(),
-  /** Maps invariant id -> test name proving it. Enforced by `bkit verify`. */
-  invariantTests: z.record(z.string(), z.string()).default({}),
-});
+const Verification = z
+  .object({
+    unitTests: z.boolean().default(false),
+    integrationTests: z.boolean().default(false),
+    securityScan: z.boolean().default(false),
+    /** Command the consumer can run post-install to prove the install works. */
+    command: z.string().optional(),
+    /**
+     * Command for tests that need real infrastructure (a database, a broker).
+     * Kept separate from `command` because it cannot run unattended: it needs
+     * provisioning the consumer may not have.
+     */
+    integrationCommand: z.string().optional(),
+    /** Maps invariant id -> test name proving it. Enforced by `bkit verify`. */
+    invariantTests: z.record(z.string(), z.string()).default({}),
+    /**
+     * Invariants whose proof requires real infrastructure rather than a fake.
+     * Surfaced by `bkit verify` so a consumer can see which guarantees rest on
+     * tests they have not actually run.
+     */
+    integrationBackedInvariants: z.array(z.string()).default([]),
+  })
+  .superRefine((verification, ctx) => {
+    if (verification.integrationTests && !verification.integrationCommand) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'integrationTests is true but no integrationCommand was given',
+      });
+    }
+    // Claiming an invariant is integration-backed while shipping no integration
+    // tests is the exact overstatement this schema exists to prevent.
+    if (verification.integrationBackedInvariants.length > 0 && !verification.integrationTests) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          'integrationBackedInvariants lists invariants but integrationTests is false',
+      });
+    }
+  });
 
 export const Implementation = z.object({
   id: Identifier,

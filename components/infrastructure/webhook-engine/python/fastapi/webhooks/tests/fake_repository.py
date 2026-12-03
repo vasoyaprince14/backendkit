@@ -14,7 +14,7 @@ against a real database, which this component does not yet ship.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from ..types import IncomingEvent, WebhookEvent
 
@@ -25,6 +25,10 @@ class FakeWebhookRepository:
         self._sequence = 0
         # Set by tests to interleave concurrent callers at the await point.
         self.insert_delay = 0.0
+        # The store's own clock. The real repository evaluates due-ness and
+        # computes retry deadlines with the DATABASE clock, never the caller's,
+        # so the fake owns a clock too rather than accepting timestamps.
+        self.now = lambda: datetime.now(tz=timezone.utc)
 
     @staticmethod
     def _key(source: str, event_id: str) -> str:
@@ -61,7 +65,8 @@ class FakeWebhookRepository:
         self._events[key] = stored
         return stored
 
-    async def claim_due_events(self, limit: int, now: datetime) -> list[WebhookEvent]:
+    async def claim_due_events(self, limit: int) -> list[WebhookEvent]:
+        now = self.now()
         due = sorted(
             (
                 event
@@ -96,14 +101,15 @@ class FakeWebhookRepository:
             event.next_attempt_at = None
 
     async def mark_failed(
-        self, event_id: str, error: str, attempts: int, next_attempt_at: datetime
+        self, event_id: str, error: str, attempts: int, retry_delay_ms: float
     ) -> None:
         event = self._by_id(event_id)
         if event:
             event.status = "failed"
             event.last_error = error
             event.attempts = attempts
-            event.next_attempt_at = next_attempt_at
+            # Deadline derived from the store's clock, mirroring now() + interval.
+            event.next_attempt_at = self.now() + timedelta(milliseconds=retry_delay_ms)
 
     async def mark_dead_lettered(
         self, event_id: str, error: str, attempts: int

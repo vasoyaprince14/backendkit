@@ -35,17 +35,13 @@ def next_retry_delay_ms(
     return int(random() * capped)
 
 
-def next_attempt_at(
-    attempt: int,
-    *,
-    now: Callable[[], float] = time.time,
-    **kwargs,
-) -> datetime:
-    """Absolute time a retry should next be attempted."""
-    delay_ms = next_retry_delay_ms(attempt, **kwargs)
-    return datetime.fromtimestamp(now(), tz=timezone.utc) + timedelta(
-        milliseconds=delay_ms
-    )
+# There is deliberately no `next_attempt_at()` helper returning a datetime.
+#
+# Computing an absolute retry deadline in the application and storing it is a
+# clock-skew bug waiting to happen: the deadline is then compared against the
+# database's clock, and any drift between the two shifts every retry. The
+# engine passes a DELAY to the store, which converts it with its own clock.
+# See `WebhookRepository.mark_failed` and `scheduling-immune-to-clock-skew`.
 
 
 def should_dead_letter(attempts: int, max_attempts: int) -> bool:

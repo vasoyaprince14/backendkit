@@ -29,6 +29,7 @@ class Handler:
 
 def test_runs_handler_and_marks_processed():
     repository = FakeWebhookRepository()
+    repository.now = lambda: datetime.fromtimestamp(NOW, tz=timezone.utc)
     repository.seed(event_id="evt_1", resource_id="sub_1")
     seen = []
 
@@ -50,6 +51,7 @@ def test_runs_handler_and_marks_processed():
 # invariant: out-of-order-event-ignored
 def test_ignores_older_event_for_same_resource():
     repository = FakeWebhookRepository()
+    repository.now = lambda: datetime.fromtimestamp(NOW, tz=timezone.utc)
 
     # 10:05 already applied: the subscription was upgraded.
     repository.seed(
@@ -87,6 +89,7 @@ def test_ignores_older_event_for_same_resource():
 
 def test_one_resource_does_not_block_another():
     repository = FakeWebhookRepository()
+    repository.now = lambda: datetime.fromtimestamp(NOW, tz=timezone.utc)
     repository.seed(
         event_id="evt_sub1_new",
         resource_id="sub_1",
@@ -124,6 +127,7 @@ def test_one_resource_does_not_block_another():
 # invariant: transient-failure-retried
 def test_schedules_backed_off_retry():
     repository = FakeWebhookRepository()
+    repository.now = lambda: datetime.fromtimestamp(NOW, tz=timezone.utc)
     repository.seed(event_id="evt_flaky", resource_id="sub_1")
 
     async def handle(event):
@@ -175,6 +179,7 @@ def test_backoff_is_jittered():
 # invariant: poison-event-dead-lettered
 def test_dead_letters_after_attempt_limit():
     repository = FakeWebhookRepository()
+    repository.now = lambda: datetime.fromtimestamp(NOW, tz=timezone.utc)
     # Already failed twice; the third failure hits a limit of 3.
     repository.seed(
         event_id="evt_poison", resource_id="sub_1", attempts=2, status="failed"
@@ -202,6 +207,7 @@ def test_dead_letters_after_attempt_limit():
 
 def test_dead_letters_permanent_failure_immediately():
     repository = FakeWebhookRepository()
+    repository.now = lambda: datetime.fromtimestamp(NOW, tz=timezone.utc)
     repository.seed(event_id="evt_malformed", resource_id="sub_1")
 
     async def handle(event):
@@ -229,6 +235,7 @@ def test_should_dead_letter_is_inclusive():
 
 def test_unhandled_event_type_is_marked_processed():
     repository = FakeWebhookRepository()
+    repository.now = lambda: datetime.fromtimestamp(NOW, tz=timezone.utc)
     repository.seed(
         event_id="evt_unknown", event_type="invoice.voided", resource_id="in_1"
     )
@@ -250,6 +257,7 @@ def test_unhandled_event_type_is_marked_processed():
 
 def test_replay_resets_dead_lettered_event():
     repository = FakeWebhookRepository()
+    repository.now = lambda: datetime.fromtimestamp(NOW, tz=timezone.utc)
     repository.seed(
         event_id="evt_fixed", resource_id="sub_1", status="dead_lettered", attempts=8
     )
@@ -269,6 +277,7 @@ def test_replay_resets_dead_lettered_event():
 
 def test_replay_reports_missing_event():
     repository = FakeWebhookRepository()
+    repository.now = lambda: datetime.fromtimestamp(NOW, tz=timezone.utc)
     dispatcher = WebhookDispatcher(repository=repository, handlers=[], now=now)
 
     assert asyncio.run(dispatcher.replay("stripe", "evt_nope")) == "not-found"
