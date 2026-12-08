@@ -33,8 +33,9 @@ project, and refuses to overwrite code you have edited.
 | `bkit update` — drift-aware, refuses to clobber your edits | Working |
 | MCP server (8 tools, enforced approval gate) | Working — see [docs/mcp.md](docs/mcp.md) |
 | Static registry index (`npm run registry:build`) | Working — precursor to a hosted registry |
-| `webhook-engine` component | 2 implementations, 10 invariants, 101 tests |
+| `webhook-engine` component | 2 implementations, 10 invariants, 89 tests |
 | `stripe-subscriptions` component | 1 implementation, 12 invariants, 59 tests, `dependsOn: webhook-engine` |
+| Path-containment + output-forgery guards | Working — 18 tests |
 | CI (build, both languages, parity, install fixtures) | Working |
 | Registry **service** (hosted) | Not built — CLI reads a local directory |
 | Website / marketplace | Not built |
@@ -148,6 +149,35 @@ nothing logged anywhere.
 
 That is now the tenth invariant, `scheduling-immune-to-clock-skew`. It was found
 by running the code, not by reviewing it.
+
+## Security
+
+The installer is a supply-chain tool, so it is built to assume components are
+hostile.
+
+- A component may only write **inside the project it is installed into**.
+  Enforced twice: the schema rejects `..`, absolute paths, `.git` and
+  `node_modules`; the installer re-resolves the fully-expanded path and proves
+  containment immediately before each write. The second check is the one that
+  matters — `to` may contain `{{srcDir}}`, and substitution happens after
+  validation.
+- The copy **source** is contained too, so a manifest cannot pull host files
+  into your project.
+- Component-supplied text is stripped of terminal control characters at parse
+  time, so a manifest cannot emit ANSI escapes to forge its own
+  "all checks passed".
+- No install scripts, no migrations, no package-manager invocations. Ever.
+- Through MCP, an agent cannot write anything without a previewed, approved
+  plan; approval is consumed on use and scoped to one component.
+
+An audit before publication found a **critical path-traversal vulnerability**
+in this installer: a component could set `to: "../../../anywhere"` and write to
+`~/.ssh` or `.git/hooks/pre-commit`. It is fixed, with 18 tests covering the
+bypass variants. It is mentioned here rather than quietly patched because a
+registry asking for your trust should show its scars.
+
+This is not a claim of completeness. No external audit has been done. If you
+find something, open an issue.
 
 ## Contributing
 
