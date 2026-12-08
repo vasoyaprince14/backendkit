@@ -4,6 +4,9 @@
 > done. Everything user-visible lives in `packages/brand/src/index.ts`; renaming
 > is a one-file diff.
 
+**[vasoyaprince14.github.io/backendkit](https://vasoyaprince14.github.io/backendkit/)** ·
+[registry index](https://vasoyaprince14.github.io/backendkit/index.json)
+
 Verified backend components, installed into your project as source you own.
 
 ```bash
@@ -32,12 +35,13 @@ project, and refuses to overwrite code you have edited.
 | CLI (`search/inspect/add/update/list/diff/verify/validate/doctor`) | Working |
 | `bkit update` — drift-aware, refuses to clobber your edits | Working |
 | MCP server (8 tools, enforced approval gate) | Working — see [docs/mcp.md](docs/mcp.md) |
-| Static registry index (`npm run registry:build`) | Working — precursor to a hosted registry |
+| Static registry index | **Live** — [index.json](https://vasoyaprince14.github.io/backendkit/index.json), rebuilt on every push |
+| Site | **Live** — generated from the manifests, so it cannot drift |
 | `webhook-engine` component | 2 implementations, 10 invariants, 89 tests |
 | `stripe-subscriptions` component | 1 implementation, 12 invariants, 59 tests, `dependsOn: webhook-engine` |
 | Path-containment + output-forgery guards | Working — 18 tests |
 | CI (build, both languages, parity, install fixtures) | Working |
-| Registry **service** (hosted) | Not built — CLI reads a local directory |
+| Hosted **installation** | Not built — the index is live, but components install from a clone |
 | Website / marketplace | Not built |
 
 Nothing is deployed. There is no hosted registry yet.

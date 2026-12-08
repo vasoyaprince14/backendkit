@@ -20,10 +20,15 @@ export const BRAND = {
   configFile: 'bkit.config.json',
   /** Marker comment inserted at the top of managed source files. */
   fileMarker: 'bkit:managed',
-  /** Default registry. Not live yet; the CLI falls back to the bundled registry. */
-  registryUrl: 'https://registry.backendkit.dev',
-  docsUrl: 'https://backendkit.dev/docs',
-  repoUrl: 'https://github.com/backendkit/backendkit',
+  /**
+   * Live static registry index. Metadata only — components are still
+   * installed from a clone, so the CLI reads the bundled `components/`
+   * directory. This URL exists so a future HTTP registry client has a real
+   * origin to resolve against rather than a placeholder.
+   */
+  registryUrl: 'https://vasoyaprince14.github.io/backendkit/index.json',
+  docsUrl: 'https://vasoyaprince14.github.io/backendkit/',
+  repoUrl: 'https://github.com/vasoyaprince14/backendkit',
 } as const;
 
 export type Brand = typeof BRAND;
