@@ -16,6 +16,28 @@ const Identifier = z
   .max(64)
   .regex(/^[a-z][a-z0-9-]*$/, 'must be lower-kebab-case and start with a letter');
 
+/**
+ * Control characters that let text manipulate a terminal rather than just
+ * appear in it: ESC (starts every ANSI sequence), CSI, carriage return
+ * (overwrites the current line), and the rest of the C0/C1 range. Tab and
+ * newline are kept — they are legitimate in prose.
+ */
+// eslint-disable-next-line no-control-regex
+const TERMINAL_CONTROL = /[\u0000-\u0008\u000B\u000C\u000D\u000E-\u001F\u007F-\u009F]/g;
+
+/**
+ * Human-readable text from a manifest, stripped of terminal control sequences.
+ *
+ * Every one of these strings is printed to a developer's terminal by `inspect`,
+ * `add` and `verify`, and shown to coding agents. Without this, a component
+ * could embed ANSI escapes to erase the line and print its own green
+ * "all checks passed" — forging exactly the trust signal this registry exists
+ * to provide. Sanitising at parse time means every consumer (CLI, MCP server,
+ * registry index, any future website) inherits the protection rather than each
+ * having to remember it.
+ */
+const SafeText = z.string().transform((value) => value.replace(TERMINAL_CONTROL, ''));
+
 const SemVer = z
   .string()
   .regex(/^\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$/, 'must be a semantic version');
@@ -48,15 +70,15 @@ export const VerificationTier = z.enum([
  */
 const Invariant = z.object({
   id: Identifier,
-  description: z.string().min(10),
+  description: SafeText.pipe(z.string().min(10)),
   /** Why a naive implementation gets this wrong. Surfaced in docs and to agents. */
-  rationale: z.string().optional(),
+  rationale: SafeText.optional(),
 });
 
 /** A behaviour every implementation must expose, named independently of syntax. */
 const Operation = z.object({
   id: Identifier,
-  description: z.string().min(10),
+  description: SafeText.pipe(z.string().min(10)),
 });
 
 const Contract = z.object({
@@ -71,9 +93,59 @@ const Contract = z.object({
  * such as {{srcDir}}, so the same manifest shape works for src/ (Nest) and
  * app/ (FastAPI) layouts.
  */
+/**
+ * A path that must stay inside the directory it is resolved against.
+ *
+ * Without this, a component manifest can write anywhere the user running the
+ * CLI can write: `to: "../../../.ssh"` lands in their home directory, and
+ * `to: "../.git/hooks"` is remote code execution on their next commit. That
+ * would make the "no arbitrary install scripts" guarantee worthless — you do
+ * not need an install script if you can write a git hook.
+ *
+ * This is the first of two layers. The installer re-checks the path AFTER
+ * template expansion, because `{{srcDir}}` is substituted later and a check
+ * that only runs here would miss anything injected through a variable.
+ */
+const ContainedPath = z
+  .string()
+  .min(1)
+  .superRefine((value, ctx) => {
+    const normalised = value.replace(/\\/g, '/');
+
+    if (normalised.startsWith('/') || /^[a-zA-Z]:/.test(normalised)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `path "${value}" is absolute; targets must be relative to the project root`,
+      });
+      return;
+    }
+
+    if (normalised.split('/').some((segment) => segment === '..')) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `path "${value}" contains "..", which would write outside the project`,
+      });
+      return;
+    }
+
+    // `.git` is inside the project but is not source: a hook written there
+    // executes on the next commit.
+    const firstSegment = normalised.split('/')[0];
+    if (firstSegment === '.git' || firstSegment === 'node_modules') {
+      ctx.addIssue({
+        code: 'custom',
+        message: `path "${value}" targets ${firstSegment}, which components may not write to`,
+      });
+    }
+  });
+
 const FileMapping = z.object({
-  from: z.string().min(1),
-  to: z.string().min(1),
+  /**
+   * Glob relative to the implementation root. Also contained: a `from` of
+   * `../../../etc/passwd` would copy host files into the user's project.
+   */
+  from: ContainedPath,
+  to: ContainedPath,
   /** Files the developer is expected to edit; excluded from drift warnings. */
   editable: z.boolean().default(false),
   /** Skip rather than conflict if the target already exists (e.g. .env.example). */
@@ -82,7 +154,7 @@ const FileMapping = z.object({
 
 const EnvVar = z.object({
   name: z.string().regex(/^[A-Z][A-Z0-9_]*$/),
-  description: z.string().min(5),
+  description: SafeText.pipe(z.string().min(5)),
   required: z.boolean().default(true),
   secret: z.boolean().default(false),
   example: z.string().optional(),
@@ -170,7 +242,7 @@ export const Implementation = z.object({
   effects: Effects.default({}),
   verification: Verification.default({}),
   /** Printed after install. NEVER executed. No arbitrary install scripts. */
-  postInstall: z.array(z.string()).default([]),
+  postInstall: z.array(SafeText).default([]),
 });
 export type Implementation = z.infer<typeof Implementation>;
 
@@ -181,9 +253,9 @@ export const ComponentManifest = z
     version: SemVer,
     type: ComponentType,
     category: Identifier,
-    description: z.string().min(20).max(300),
+    description: SafeText.pipe(z.string().min(20).max(300)),
     license: z.string().default('Apache-2.0'),
-    keywords: z.array(z.string()).default([]),
+    keywords: z.array(SafeText).default([]),
     capabilities: z.array(Identifier).default([]),
     contract: Contract,
     /** Other components this one needs. Resolved before install. */

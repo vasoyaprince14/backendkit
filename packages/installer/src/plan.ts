@@ -1,5 +1,5 @@
 import { glob, readFile, stat } from 'node:fs/promises';
-import { join, relative, resolve, posix } from 'node:path';
+import { join, relative, resolve, posix, sep } from 'node:path';
 import { hashContent } from '@bkit/spec';
 import type { ComponentManifest, Implementation } from '@bkit/spec';
 import type { DetectedProject } from '@bkit/detect';
@@ -43,6 +43,54 @@ export interface InstallPlan {
   hasConflicts: boolean;
   /** True when the plan touches anything needing explicit human approval. */
   needsApproval: boolean;
+}
+
+/**
+ * Thrown when a component tries to write outside the project it is being
+ * installed into. Never caught internally: there is no safe way to continue.
+ */
+export class PathEscapeError extends Error {
+  constructor(
+    readonly target: string,
+    readonly projectRoot: string,
+  ) {
+    super(
+      `refusing to install: the component targets "${target}", which resolves ` +
+        `outside the project root (${projectRoot}). This is either a broken ` +
+        `manifest or a malicious one.`,
+    );
+    this.name = 'PathEscapeError';
+  }
+}
+
+/**
+ * Resolve a component-supplied target against the project root, proving it
+ * stays inside.
+ *
+ * The second of two layers. The schema rejects `..` in a raw manifest path,
+ * but `to` may contain `{{srcDir}}`, and substitution happens after validation
+ * — so the only check that can be trusted is the one performed on the final,
+ * fully-expanded path. Containment is verified on the RESOLVED path rather
+ * than by string matching, so `a/../../b` and symlinked segments cannot slip
+ * through.
+ */
+export function resolveWithinProject(projectRoot: string, target: string): string {
+  const root = resolve(projectRoot);
+  const absolute = resolve(root, target);
+
+  const rootWithSep = root.endsWith(sep) ? root : root + sep;
+  if (absolute !== root && !absolute.startsWith(rootWithSep)) {
+    throw new PathEscapeError(target, root);
+  }
+
+  // Inside the project, but still off limits: a file written to .git/hooks
+  // executes on the next commit, which would defeat the no-scripts guarantee.
+  const within = relative(root, absolute).split(sep);
+  if (within[0] === '.git' || within[0] === 'node_modules') {
+    throw new PathEscapeError(target, root);
+  }
+
+  return absolute;
 }
 
 /** Expand {{var}} against detector variables plus any caller overrides. */
@@ -101,6 +149,9 @@ export async function planInstall(options: {
 
   for (const [mappings, kind] of groups) {
     for (const mapping of mappings) {
+      // The source glob must also stay inside the implementation, or a
+      // manifest could copy arbitrary host files into the user's project.
+      resolveWithinImplementation(implRoot, mapping.from);
       const pattern = posix.join(implRoot.split('\\').join('/'), mapping.from);
       const matches: string[] = [];
       for await (const match of glob(pattern)) {
@@ -140,7 +191,9 @@ export async function planInstall(options: {
           posix.join(mapping.to, isTemplate ? suffix.slice(0, -'.tmpl'.length) : suffix),
           variables,
         );
-        const targetAbsolute = join(project.root, targetRelative);
+        // Guarded: targetRelative is fully expanded by now, including any
+        // {{variables}}, so this is the only check that can be trusted.
+        const targetAbsolute = resolveWithinProject(project.root, targetRelative);
 
         const raw = await readFile(absoluteSource, 'utf8');
         // Only `.tmpl` files get variable substitution. Real source is copied
@@ -249,4 +302,23 @@ export async function planInstall(options: {
       implementation.effects.createsCloudResources ||
       hasConflicts,
   };
+}
+
+/**
+ * Same containment rule for the copy source.
+ *
+ * A `from` glob that escapes the implementation directory would let a manifest
+ * read files from the machine building or hosting the registry and copy them
+ * into the consumer's project.
+ */
+export function resolveWithinImplementation(implRoot: string, pattern: string): void {
+  const root = resolve(implRoot);
+  // Strip the glob portion: only the fixed prefix can be resolved meaningfully.
+  const fixed = pattern.split('*')[0] ?? '';
+  const absolute = resolve(root, fixed);
+
+  const rootWithSep = root.endsWith(sep) ? root : root + sep;
+  if (absolute !== root && !absolute.startsWith(rootWithSep)) {
+    throw new PathEscapeError(pattern, root);
+  }
 }

@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { BRAND } from '@bkit/brand';
 import { hashContent, hashFileSet } from '@bkit/spec';
 import type { InstalledComponent } from '@bkit/spec';
-import type { InstallPlan } from './plan.js';
+import { resolveWithinProject, type InstallPlan } from './plan.js';
 
 export interface ApplyResult {
   filesWritten: string[];
@@ -45,7 +45,10 @@ export async function applyPlan(
     switch (action.kind) {
       case 'create-file':
       case 'create-migration': {
-        const absolute = join(plan.projectRoot, action.target);
+        // Re-checked at write time, not only at plan time. applyPlan is a
+        // separate entry point and a plan can be constructed or mutated by a
+        // caller, so the guard sits immediately before the write.
+        const absolute = resolveWithinProject(plan.projectRoot, action.target);
         await mkdir(dirname(absolute), { recursive: true });
         await writeFile(absolute, action.content ?? '', 'utf8');
         filesWritten.push(action.target);
@@ -62,7 +65,10 @@ export async function applyPlan(
           conflicts.push(action.target);
           break;
         }
-        const absolute = join(plan.projectRoot, action.target);
+        // Re-checked at write time, not only at plan time. applyPlan is a
+        // separate entry point and a plan can be constructed or mutated by a
+        // caller, so the guard sits immediately before the write.
+        const absolute = resolveWithinProject(plan.projectRoot, action.target);
         await mkdir(dirname(absolute), { recursive: true });
         await writeFile(absolute, action.content ?? '', 'utf8');
         filesWritten.push(action.target);
@@ -77,7 +83,10 @@ export async function applyPlan(
       case 'skip-identical': {
         // Still tracked: the file is part of this component's footprint, so
         // `diff` and `update` must know about it on subsequent runs.
-        const absolute = join(plan.projectRoot, action.target);
+        // Re-checked at write time, not only at plan time. applyPlan is a
+        // separate entry point and a plan can be constructed or mutated by a
+        // caller, so the guard sits immediately before the write.
+        const absolute = resolveWithinProject(plan.projectRoot, action.target);
         const existing = await readFile(absolute, 'utf8').catch(() => '');
         lockFiles.push({
           path: action.target,
